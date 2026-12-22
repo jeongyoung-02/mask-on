@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>마스크온</title>
+<style>
+  body { font-family: "Malgun Gothic", sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 16px; line-height: 1.6; color: #1d2330; background: #fff; }
+  h1 { margin: 0; }
+  section { margin-top: 24px; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 160px; font: inherit; padding: 10px; }
+  button { font: inherit; padding: 6px 16px; cursor: pointer; }
+  #notice { background: #fff3cd; border: 1px solid #e0b64c; padding: 12px 16px; border-radius: 6px; margin-top: 16px; font-weight: bold; }
+  #output { white-space: pre-wrap; word-break: break-all; border: 1px solid #c9ced8; border-radius: 6px; padding: 10px; min-height: 80px; max-height: 420px; overflow: auto; }
+  .box { background: #fff3cd; border: 1px solid #e0b64c; padding: 8px 12px; border-radius: 6px; margin: 8px 0; }
+  mark { background: #ffe08a; border-radius: 3px; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 8px 0; }
+  .muted { color: #5b6272; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>마스크온</h1>
+<p class="muted">개인정보를 가립니다. 모든 처리는 이 PC의 브라우저 안에서만 하며, 어디로도 보내지 않습니다.</p>
+<div id="notice" role="alert">탐색기에서 index.html을 더블클릭해 여세요<br><span class="muted">모델 파일을 아직 읽지 못했습니다. 압축 파일 안에서 열었다면 먼저 압축을 풀어 주세요.</span></div>
+
+<section class="row">
+  <b>가린 자리 표시</b>
+  <label><input type="radio" name="mode" value="tag" checked> 이름표 [전화번호]</label>
+  <label><input type="radio" name="mode" value="symbol"> 기호 ●●●</label>
+  <label><input type="radio" name="mode" value="fake"> 가명 (가짜 값으로 바꾸기)</label>
+</section>
+
+<section>
+  <b>1. 글자 붙여넣기</b>
+  <textarea id="input" placeholder="가릴 글을 여기에 붙여넣으세요"></textarea>
+  <div class="row"><button id="run" type="button">가리기</button></div>
+</section>
+
+<section>
+  <b>2. 또는 txt · 엑셀(xlsx) 파일</b>
+  <div class="row"><input id="file" type="file" accept=".txt,.xlsx"><span class="muted">txt는 UTF-8만 됩니다. 엑셀은 xlsx만 됩니다.</span></div>
+</section>
+
+<section>
+  <b>결과</b>
+  <div id="status" class="muted" aria-live="polite">아직 결과가 없습니다.</div>
+  <div id="warning" class="box" hidden></div>
+  <div id="output"></div>
+  <div class="row">
+    <button id="copy" type="button" disabled>결과 복사</button>
+    <button id="download" type="button" disabled>txt로 내려받기</button>
+  </div>
+  <p class="muted">모델이 놓치는 값이 있을 수 있습니다. 다른 곳에 올리기 전에 결과를 꼭 눈으로 확인하세요.</p>
+</section>
+
+<script src="model.js"></script>
+<script src="core.js"></script>
+<script src="xlsx.js"></script>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const GUIDE = "탐색기에서 index.html을 더블클릭해 여세요";
+  let ready = false, source = null, result = "", job = 0;
+  const isSheet = () => Boolean(source && source.buffer);
+
+  try { window.MaskOn.load(); ready = true; $("notice").hidden = true; } catch (e) { /* 안내를 그대로 둔다 */ }
+
+  function mode() { return document.querySelector("input[name=mode]:checked").value; }
+
+  function reset(message) {
+    job++; result = "";
+    $("output").textContent = "";
+    $("warning").hidden = true;
+    $("download").textContent = isSheet() ? "xlsx로 내려받기" : "txt로 내려받기";
+    $("status").textContent = message;
+    $("copy").disabled = $("download").disabled = true;
+  }
+
+  // source: { text, name }. 줄 단위로 판정하고 줄바꿈과 BOM은 그대로 둔다.
+  async function mask() {
+    if (!ready) { $("status").textContent = GUIDE; $("notice").hidden = false; return; }
+    if (isSheet()) { maskSheet(); return; }
+    if (!source || !source.text) { reset("가릴 글이 없습니다."); return; }
+    reset("가리는 중…");
+    const mine = job, shown = document.createDocumentFragment(), book = new Map();
+    let out = "", count = 0, last = performance.now();
+    try {
+      const bom = source.text.startsWith("\uFEFF") ? "\uFEFF" : "";
+      const lines = source.text.slice(bom.length).split("\n");
+      for (let n = 0; n < lines.length; n++) {
+        const cr = lines[n].endsWith("\r") ? "\r" : "";
+        const end = n < lines.length - 1 ? "\n" : "";
+        for (const piece of window.MaskOn.pieces(lines[n].slice(0, lines[n].length - cr.length), mode(), "", book)) {
+          out += piece.text;
+          if (piece.hidden) {
+            count++;
+            const m = document.createElement("mark");
+            m.textContent = piece.text;
+            shown.append(m);
+          } else shown.append(piece.text);
+        }
+        out += cr + end;
+        shown.append(end);
+        if (performance.now() - last > 100) {
+          $("status").textContent = `가리는 중… ${n + 1}/${lines.length}줄`;
+          await new Promise((r) => setTimeout(r));
+          if (mine !== job) return;
+          last = performance.now();
+        }
+      }
+      result = bom + out;
+      $("output").append(shown);
+      $("status").textContent = `${source.name ? source.name + " · " : ""}${count}곳을 가렸습니다.`;
+      $("copy").disabled = $("download").disabled = false;
+    } catch (e) {
+      reset("처리하지 못했습니다: " + e.message);
+    }
+  }
+
+  async function maskSheet() {
+    reset("엑셀을 읽는 중…");
+    const mine = job;
+    try {
+      const done = await window.MaskOnXlsx.process(source.buffer, mode(), (m) => { if (mine === job) $("status").textContent = "가리는 중… " + m; });
+      if (mine !== job) return;
+      result = done.blob;
+      for (const item of done.items) {
+        const m = document.createElement("mark");
+        m.textContent = item.where;
+        $("output").append(m, " " + item.text + "\n");
+      }
+      $("status").textContent = `${source.name} · ${done.items.length}칸에서 ${done.count}곳을 가렸습니다. 작성자 정보와 저장 경로는 지웠습니다.`;
+      if (done.warnings.length) {
+        $("warning").textContent = "판정하지 않은 내용이 있습니다. 직접 확인하세요: " + done.warnings.join(", ");
+        $("warning").hidden = false;
+      }
+      $("download").disabled = false;
+    } catch (e) {
+      if (mine === job) reset("처리하지 못했습니다: " + e.message);
+    }
+  }
+
+  $("run").addEventListener("click", () => { source = { text: $("input").value, name: "" }; $("file").value = ""; mask(); });
+  $("input").addEventListener("input", () => { if (result) reset("글이 바뀌었습니다. [가리기]를 다시 누르세요."); source = null; });
+
+  $("file").addEventListener("change", async () => {
+    const file = $("file").files[0];
+    if (!file) return;
+    source = null;
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".xlsx")) {
+      source = { buffer: await file.arrayBuffer(), name: file.name };
+      mask();
+      return;
+    }
+    if (!lower.endsWith(".txt")) { reset("txt 또는 xlsx 파일만 됩니다."); return; }
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+      source = { text, name: file.name };
+      mask();
+    } catch (e) {
+      reset("이 파일은 UTF-8이 아닙니다. 메모장에서 UTF-8로 다시 저장해 주세요.");
+    }
+  });
+
+  document.querySelectorAll("input[name=mode]").forEach((r) => r.addEventListener("change", () => { if (source && result) mask(); }));
+
+  $("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(result.replace(/^\uFEFF/, ""));
+      $("status").textContent = "결과를 복사했습니다.";
+    } catch (e) {
+      $("status").textContent = "복사하지 못했습니다. 결과를 직접 선택해 복사하세요.";
+    }
+  });
+
+  $("download").addEventListener("click", () => {
+    const name = source && source.name ? source.name.replace(/\.(txt|xlsx)$/i, "") : "붙여넣기";
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(isSheet() ? result : new Blob([result], { type: "text/plain;charset=utf-8" }));
+    a.download = name + "_마스크온" + (isSheet() ? ".xlsx" : ".txt");
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+})();
+</script>
+</body>
+</html>
